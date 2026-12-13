@@ -239,6 +239,7 @@ export default function (pi: ExtensionAPI) {
   const texts = new Set<string>();
   const replies = new Map<number, (string | undefined)[]>();
   let generation = 0;
+  let failed = false;
   let context: ExtensionContext;
   const analysed = new Set<string>();
   const newest = new Map<string, string>();
@@ -364,7 +365,11 @@ export default function (pi: ExtensionAPI) {
         tui?.invalidate();
         tui?.requestRender();
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (failed) return;
+        failed = true;
+        context.ui.notify(`${TYPE}: the analysis failed: ${error instanceof Error ? error.message : error}`, "error");
+      });
   };
   pi.events.on("koa:post", (event: { reply: Data["reply"]; markdown: string }) => {
     const { reply, markdown } = event;
