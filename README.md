@@ -71,6 +71,11 @@ Unicode code points. A range is `[start, end)` in Unicode code-point
 offsets into the text block's Markdown source, as pi stores it, untrimmed.
 The TUI reads the same entry and finds the text in the current branch.
 
+In a Koa root session the agent talks to the user through
+`post_message` calls. Koa emits a `koa:post` event for each post, and
+the extension analyzes the post's text as a text block; `block` is then
+the index of the `post_message` call.
+
 ## Quality
 
 Held-out evaluation on 3,060 parts of real coding-agent replies, with

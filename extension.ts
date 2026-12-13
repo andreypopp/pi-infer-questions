@@ -274,7 +274,7 @@ export default function (pi: ExtensionAPI) {
     const branch = ctx.sessionManager.getBranch();
     for (const entry of branch) {
       if (entry.type === "message" && entry.message.role === "assistant") {
-        replies.set(entry.message.timestamp, entry.message.content.map((block) => block.type === "text" ? block.text : undefined));
+        replies.set(entry.message.timestamp, entry.message.content.map((block) => block.type === "text" ? block.text : block.type === "toolCall" && block.name === "post_message" && typeof block.arguments.message === "string" ? block.arguments.message : undefined));
       }
     }
     newest.clear();
@@ -337,41 +337,50 @@ export default function (pi: ExtensionAPI) {
     });
   });
 
-  pi.on("message_end", (event, ctx) => {
+  const analyse = (reply: Data["reply"], markdown: string) => {
     const started = generation;
+    const id = key(reply);
+    if (analysed.has(id)) return;
+    analysed.add(id);
+    if (!loaded) {
+      loaded = loadNative();
+      if ("error" in loaded) context.ui.notify(`${TYPE}: ${loaded.error}`, "error");
+    }
+    if ("error" in loaded) return;
+    loaded.native
+      .questions(markdown)
+      .then((json) => {
+        if (started !== generation) return;
+        const questions = JSON.parse(json) as Analysis[];
+        if (questions.length === 0) return;
+        const data: Data = {
+          reply,
+          annotations: questions.map((question) => ({ type: "question", ...question })),
+        };
+        if (markdownFor(data) === undefined) return;
+        if (validQuestions(data, markdown).length) texts.add(markdown.trim());
+        pi.appendEntry<Data>(TYPE, data);
+        refresh(context);
+        tui?.invalidate();
+        tui?.requestRender();
+      })
+      .catch(() => {});
+  };
+  pi.events.on("koa:post", (event: { reply: Data["reply"]; markdown: string }) => {
+    const { reply, markdown } = event;
+    const blocks = replies.get(reply.at) ?? [];
+    blocks[reply.block] = markdown;
+    replies.set(reply.at, blocks);
+    analyse(reply, markdown);
+  });
+  pi.on("message_end", (event, ctx) => {
+    context = ctx;
     const message = event.message as { role: string; timestamp: number; stopReason?: string; content: { type: string; text?: string }[] };
     if (message.role !== "assistant" || message.stopReason !== "stop") return;
     replies.set(message.timestamp, message.content.map((block) => block.type === "text" ? block.text : undefined));
     for (const [index, block] of message.content.entries()) {
       const markdown = block.type === "text" ? block.text : undefined;
-      if (!markdown) continue;
-      const reply = { at: message.timestamp, block: index, length: Array.from(markdown).length };
-      const id = key(reply);
-      if (analysed.has(id)) continue;
-      analysed.add(id);
-      if (!loaded) {
-        loaded = loadNative();
-        if ("error" in loaded) ctx.ui.notify(`${TYPE}: ${loaded.error}`, "error");
-      }
-      if ("error" in loaded) return;
-      loaded.native
-        .questions(markdown)
-        .then((json) => {
-          if (started !== generation) return;
-          const questions = JSON.parse(json) as Analysis[];
-          if (questions.length === 0) return;
-          const data: Data = {
-            reply,
-            annotations: questions.map((question) => ({ type: "question", ...question })),
-          };
-          if (markdownFor(data) === undefined) return;
-          if (validQuestions(data, markdown).length) texts.add(markdown.trim());
-          pi.appendEntry<Data>(TYPE, data);
-          refresh(ctx);
-          tui?.invalidate();
-          tui?.requestRender();
-        })
-        .catch(() => {});
+      if (markdown) analyse({ at: message.timestamp, block: index, length: Array.from(markdown).length }, markdown);
     }
   });
 

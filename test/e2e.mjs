@@ -67,11 +67,27 @@ try {
   writeFileSync(rpcFake, readFileSync(join(here, "fake.ts"), "utf8")
     .replace('"I looked at the options.', '" \\r\\n🧭 Café. I looked at the options.')
     .replace('Trailing note.";', 'Trailing note.\\r\\n  ";')
-    .replace('content: [{ type: "text", text }]', 'content: [{ type: "thinking", thinking: "Check." }, { type: "text", text }, { type: "text", text: "What should the new service be called?" }]'));
+    .replace('content: [{ type: "text", text }]', 'content: text === "Got: post" ? [{ type: "toolCall", id: "fake-post", name: "post_message", arguments: { message: "What should the new service be called?" } }] : [{ type: "thinking", thinking: "Check." }, { type: "text", text }, { type: "text", text: "What should the new service be called?" }]')
+    .replace('stopReason: stop,', 'stopReason: text === "Got: post" ? "toolUse" : stop,'));
   const rpcExtension = join(scratch, "extension.ts");
   writeFileSync(rpcExtension, `import extension from ${JSON.stringify(resolve(extension))};
 export default function (pi) {
-  let tree;
+  let tree, post, postContext;
+  pi.registerTool({ name: "post_message", label: "Post", description: "Post", parameters: { type: "object", properties: { message: { type: "string" } }, required: ["message"] }, async execute() { return { content: [{ type: "text", text: "Posted" }] }; } });
+  pi.on("turn_end", (event, ctx) => {
+    const block = event.message.content.findIndex((block) => block.name === "post_message");
+    if (block < 0) return;
+    const markdown = event.message.content[block].arguments.message;
+    post = { reply: { at: event.message.timestamp, block, length: Array.from(markdown).length }, markdown };
+    postContext = ctx;
+    pi.events.emit("koa:post", post);
+  });
+  pi.registerCommand("rebuild-post", { description: "Rebuild post", handler: async () => {
+    tree({}, postContext);
+    pi.events.emit("koa:post", post);
+    pi.events.emit("koa:post", { reply: { ...post.reply, at: post.reply.at + 1 }, markdown: post.markdown });
+    pi.appendEntry("post-rebuilt", {});
+  } });
   extension(new Proxy(pi, { get(target, name) {
     if (name !== "on") return target[name];
     return (event, handler) => {
@@ -129,6 +145,17 @@ export default function (pi) {
     check("stale-branch reply completed", events.some((e) => e.type === "message_end" && e.message.role === "assistant" && e.message.content.some((block) => block.text?.includes("Got: stale"))));
     await sleep(500);
     check("a branch change drops in-flight analysis", events.filter((e) => e.type === "entry_appended" && e.entry.customType === "reply-annotations").length === 2);
+    rpc.stdin.write(`${JSON.stringify({ type: "prompt", message: "post" })}\n`);
+    const postDeadline = Date.now() + 20_000;
+    const postEntries = () => events.filter((e) => e.type === "entry_appended" && e.entry.customType === "reply-annotations" && e.entry.data.reply.block === 0);
+    while (!postEntries().length && Date.now() < postDeadline) await sleep(50);
+    const postMessage = events.find((e) => e.type === "message_end" && e.message.role === "assistant" && e.message.content.some((block) => block.id === "fake-post"))?.message;
+    const postEntry = postEntries()[0]?.entry;
+    rpc.stdin.write(`${JSON.stringify({ type: "prompt", message: "/rebuild-post" })}\n`);
+    const rebuildDeadline = Date.now() + 20_000;
+    const gateEntries = () => postEntries().filter((e) => e.entry.data.reply.at === postMessage?.timestamp + 1);
+    while (!gateEntries().length && Date.now() < rebuildDeadline) await sleep(50);
+    check("RPC post annotations keep their key and dedup after branch rebuild", !!postEntry && postMessage?.stopReason === "toolUse" && postEntry.data.reply.at === postMessage.timestamp && postEntry.data.reply.length === Array.from(postMessage.content[0].arguments.message).length && events.some((e) => e.type === "entry_appended" && e.entry.customType === "post-rebuilt") && postEntries().filter((e) => e.entry.data.reply.at === postMessage.timestamp).length === 1 && gateEntries().length === 1);
   } finally {
     rpc.kill();
   }
