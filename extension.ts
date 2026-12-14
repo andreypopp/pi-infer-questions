@@ -92,7 +92,7 @@ const collapseHidden = (root: Component): boolean => {
   collapsed.add(hidden);
   const render = hidden.render.bind(hidden);
   hidden.render = (width) => {
-    const lines = render(width);
+    const lines = [...render(width)];
     let tail = "";
     while (lines.length && visibleWidth(lines[lines.length - 1]!) === 0) tail = lines.pop() + tail;
     if (!lines.length) return [];
@@ -140,7 +140,7 @@ interface Cell {
 
 class Interactive implements Component {
   private cells: Cell[] = [];
-  private last?: { lines: string[]; hover?: string; out: string[] };
+  private last?: { lines: readonly string[]; hover?: string; out: string[] };
 
   constructor(
     private readonly inner: Component,
