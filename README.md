@@ -71,10 +71,10 @@ Unicode code points. A range is `[start, end)` in Unicode code-point
 offsets into the text block's Markdown source, as pi stores it, untrimmed.
 The TUI reads the same entry and finds the text in the current branch.
 
-In a Koa root session the agent talks to the user through
-`post_message` calls. Koa emits a `koa:post` event for each post, and
-the extension analyzes the post's text as a text block; `block` is then
-the index of the `post_message` call.
+Another extension can ask for the annotations of any Markdown text. It
+emits `annotate-markdown` on `pi.events` with `{ markdown, answer }`,
+and this extension calls `answer` with a promise of the annotations. It
+stores nothing for such a text. Koa uses this for the agent's posts.
 
 ## Quality
 

@@ -215,11 +215,11 @@ class Interactive implements Component {
   }
 }
 
-function validQuestions(data: Data, markdown: string): Analysis[] {
+function validQuestions(annotations: Data["annotations"], markdown: string): Data["annotations"] {
   const cps = Array.from(markdown);
   const range = (value: unknown, from = 0, to = cps.length): value is [number, number] =>
     Array.isArray(value) && value.length === 2 && value.every(Number.isInteger) && value[0] >= from && value[0] < value[1] && value[1] <= to;
-  if (!Array.isArray(data.annotations)) return [];
+  if (!Array.isArray(annotations)) return [];
   const disjoint = <T,>(items: T[], span: (item: T) => [number, number]): T[] => {
     let end = 0;
     return items.sort((a, b) => span(a)[0] - span(b)[0]).filter((item) => {
@@ -229,7 +229,7 @@ function validQuestions(data: Data, markdown: string): Analysis[] {
       return true;
     });
   };
-  return disjoint(data.annotations.flatMap((annotation) => {
+  return disjoint(annotations.flatMap((annotation) => {
     if (!annotation || annotation.type !== "question" || !["choice", "yes_no", "open"].includes(annotation.kind) || !range(annotation.range) || !Array.isArray(annotation.options)) return [];
     return [{ ...annotation, options: annotation.kind === "choice" ? disjoint(annotation.options.filter((option) => range(option, ...annotation.range)), (option) => option) : [] }];
   }), (annotation) => annotation.range);
@@ -240,7 +240,7 @@ export default function (pi: ExtensionAPI) {
   const replies = new Map<number, (string | undefined)[]>();
   let generation = 0;
   let failed = false;
-  let context: ExtensionContext;
+  let context: ExtensionContext | undefined;
   const analysed = new Set<string>();
   const newest = new Map<string, string>();
   const key = (reply: Data["reply"]) => `${reply.at}:${reply.block}`;
@@ -275,7 +275,7 @@ export default function (pi: ExtensionAPI) {
     const branch = ctx.sessionManager.getBranch();
     for (const entry of branch) {
       if (entry.type === "message" && entry.message.role === "assistant") {
-        replies.set(entry.message.timestamp, entry.message.content.map((block) => block.type === "text" ? block.text : block.type === "toolCall" && block.name === "post_message" && typeof block.arguments.message === "string" ? block.arguments.message : undefined));
+        replies.set(entry.message.timestamp, entry.message.content.map((block) => block.type === "text" ? block.text : undefined));
       }
     }
     newest.clear();
@@ -291,7 +291,7 @@ export default function (pi: ExtensionAPI) {
       const data = entry.data as Data;
       if (!data.reply || newest.get(key(data.reply)) !== entry.id) continue;
       const markdown = markdownFor(data);
-      if (markdown !== undefined && validQuestions(data, markdown).length) texts.add(markdown.trim());
+      if (markdown !== undefined && validQuestions(data.annotations, markdown).length) texts.add(markdown.trim());
     }
   };
   const reset = (ctx: ExtensionContext) => {
@@ -338,45 +338,40 @@ export default function (pi: ExtensionAPI) {
     });
   });
 
+  const annotate = async (markdown: string): Promise<Data["annotations"]> => {
+    if (!loaded) {
+      loaded = loadNative();
+      if ("error" in loaded) context?.ui.notify(`${TYPE}: ${loaded.error}`, "error");
+    }
+    if ("error" in loaded) throw new Error(loaded.error);
+    const questions = JSON.parse(await loaded.native.questions(markdown)) as Analysis[];
+    return validQuestions(questions.map((question) => ({ type: "question", ...question })), markdown);
+  };
   const analyse = (reply: Data["reply"], markdown: string) => {
     const started = generation;
     const id = key(reply);
     if (analysed.has(id)) return;
     analysed.add(id);
-    if (!loaded) {
-      loaded = loadNative();
-      if ("error" in loaded) context.ui.notify(`${TYPE}: ${loaded.error}`, "error");
-    }
-    if ("error" in loaded) return;
-    loaded.native
-      .questions(markdown)
-      .then((json) => {
-        if (started !== generation) return;
-        const questions = JSON.parse(json) as Analysis[];
-        if (questions.length === 0) return;
-        const data: Data = {
-          reply,
-          annotations: questions.map((question) => ({ type: "question", ...question })),
-        };
+    annotate(markdown)
+      .then((annotations) => {
+        if (started !== generation || annotations.length === 0) return;
+        const data: Data = { reply, annotations };
         if (markdownFor(data) === undefined) return;
-        if (validQuestions(data, markdown).length) texts.add(markdown.trim());
+        texts.add(markdown.trim());
         pi.appendEntry<Data>(TYPE, data);
-        refresh(context);
+        refresh(context!);
         tui?.invalidate();
         tui?.requestRender();
       })
       .catch((error) => {
-        if (failed) return;
+        if (failed || (loaded && "error" in loaded)) return;
         failed = true;
-        context.ui.notify(`${TYPE}: the analysis failed: ${error instanceof Error ? error.message : error}`, "error");
+        context?.ui.notify(`${TYPE}: the analysis failed: ${error instanceof Error ? error.message : error}`, "error");
       });
   };
-  pi.events.on("koa:post", (event: { reply: Data["reply"]; markdown: string }) => {
-    const { reply, markdown } = event;
-    const blocks = replies.get(reply.at) ?? [];
-    blocks[reply.block] = markdown;
-    replies.set(reply.at, blocks);
-    analyse(reply, markdown);
+  pi.events.on("annotate-markdown", (request) => {
+    const { markdown, answer } = request as { markdown: string; answer(annotations: Promise<Data["annotations"]>): void };
+    answer(annotate(markdown));
   });
   pi.on("message_end", (event, ctx) => {
     context = ctx;
@@ -395,9 +390,9 @@ export default function (pi: ExtensionAPI) {
     if (!entry.data) return undefined;
     const markdown = markdownFor(entry.data);
     if (markdown === undefined) return undefined;
-    const isNewest = () => context.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === TYPE && (item.data as Data)?.reply && key((item.data as Data).reply) === key(entry.data!.reply))?.id === entry.id;
+    const isNewest = () => context?.sessionManager.getBranch().findLast((item) => item.type === "custom" && item.customType === TYPE && (item.data as Data)?.reply && key((item.data as Data).reply) === key(entry.data!.reply))?.id === entry.id;
     if (!isNewest()) return undefined;
-    const questions = validQuestions(entry.data, markdown);
+    const questions = validQuestions(entry.data.annotations, markdown);
     if (!questions.length) return undefined;
     const cps = Array.from(markdown);
     const markdownTheme = getMarkdownTheme();

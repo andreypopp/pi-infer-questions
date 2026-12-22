@@ -299,13 +299,11 @@ uses two hooks that it has:
   inside its question's range. One entry describes one text block.
   Entries do not enter the model's context. In RPC mode pi emits the
   entry as an `entry_appended` event.
-- On a `koa:post` event on `pi.events`, the extension analyzes the
-  event's `markdown` under the event's `reply` key, as a text block,
-  whatever the message's stop reason. Koa emits it for each post of a
-  root session; the post's `reply.block` is the index of the
-  `post_message` call. The branch gives the text of such a block from
-  the call's `message` argument, so an entry of a post survives a
-  reload. Without Koa no event arrives, and nothing changes.
+- On an `annotate-markdown` event on `pi.events`, the extension calls
+  the event's `answer` with a promise of the valid annotations of the
+  event's `markdown`. It does not know what the text is, and it appends
+  and draws nothing. A failure rejects the promise; only a module that
+  does not load also gives its one notice.
 - The extension finds the entry's text in the current branch, at
   session start and when a reply ends. If the reply is absent or its
   length differs, it renders nothing and does not hide the original.
