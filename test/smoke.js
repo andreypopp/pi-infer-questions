@@ -1,5 +1,8 @@
-const { readFileSync } = require("node:fs");
-const { isDeepStrictEqual } = require("node:util");
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
 const [, , addon, models, goldenPath] = process.argv;
 
 setTimeout(() => {
@@ -7,7 +10,7 @@ setTimeout(() => {
   process.exit(2);
 }, 300_000).unref();
 
-const native = require(require("node:path").resolve(addon));
+const native = createRequire(import.meta.url)(resolve(addon));
 const golden = JSON.parse(readFileSync(goldenPath, "utf8"));
 
 const project = (a) => ({
@@ -25,7 +28,7 @@ const project = (a) => ({
 });
 const options = (q) => q.options.map((o) => o.range ?? o);
 
-native.start(require("node:path").resolve(models));
+native.start(resolve(models));
 
 (async () => {
   let failed = 0;

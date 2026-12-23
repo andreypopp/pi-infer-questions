@@ -1,5 +1,3 @@
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, getMarkdownTheme, SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
@@ -11,16 +9,10 @@ import {
   type TUI,
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
+import { annotate as questionsIn, GUIDE, load, validQuestions } from "./questions.js";
 
 const TYPE = "reply-annotations";
 const GUIDE_TYPE = "pi-infer-questions-guide";
-const GUIDE = [
-  'When you need a decision or input from the user, ask it as a question that ends with "?", at the end of your reply.',
-  "Put one question in one sentence or one list item.",
-  'For a choice, name the alternatives in the question ("Should I A, B, or C?") or list them as items directly under the question.',
-  'For a proposal, ask for the go-ahead ("Should I do X?"). Do not only write "I recommend X".',
-  "Do not ask questions in text that comes before a tool call. Ask only when you stop.",
-];
 const BUTTON_MOTION = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h";
 const ANY_MOTION = "\x1b[?1003h";
 const OPEN = "\uE010";
@@ -29,38 +21,12 @@ const plain = (text: string) => text.replace(/[`*]|__|~~/g, "");
 const TOKEN = /[\uE010\uE011]|\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)|[^]/gu;
 const SGR_RESET = /^\x1b\[(?:0|22|24|27|39)?m$/;
 
-interface Analysis {
-  range: [number, number];
-  kind: "choice" | "yes_no" | "open";
-  options: [number, number][];
-}
 interface Data {
   reply: { at: number; block: number; length: number };
-  annotations: (Analysis & { type: "question" })[];
+  annotations: { type: "question"; range: [number, number]; kind: "choice" | "yes_no" | "open"; options: [number, number][] }[];
 }
 
-type Native = { start(models: string): void; questions(markdown: string): Promise<string> };
-let loaded: { native: Native } | { error: string } | undefined;
-function loadNative(): { native: Native } | { error: string } {
-  const platform = `${process.platform}-${process.arch}`;
-  if (!["darwin-arm64", "linux-arm64", "linux-x64"].includes(platform)) return { error: `${platform} is not supported` };
-  const name = `@andreypopp/pi-infer-questions-${platform}`;
-  const require = createRequire(import.meta.url);
-  let root: string;
-  try {
-    root = dirname(require.resolve(`${name}/package.json`));
-  } catch {
-    return { error: `the package ${name} is not installed; install with optional dependencies enabled` };
-  }
-  try {
-    const addon = require(join(root, "questions.node"));
-    addon.start(join(root, "models"));
-    return { native: addon as Native };
-  } catch (error) {
-    return { error: `the module or the models in ${root} do not load: ${error instanceof Error ? error.message : error}` };
-  }
-}
-
+let told = false;
 let hovered: string | undefined;
 let moves = 0;
 let lastHoverMove = 0;
@@ -215,26 +181,6 @@ class Interactive implements Component {
   }
 }
 
-function validQuestions(annotations: Data["annotations"], markdown: string): Data["annotations"] {
-  const cps = Array.from(markdown);
-  const range = (value: unknown, from = 0, to = cps.length): value is [number, number] =>
-    Array.isArray(value) && value.length === 2 && value.every(Number.isInteger) && value[0] >= from && value[0] < value[1] && value[1] <= to;
-  if (!Array.isArray(annotations)) return [];
-  const disjoint = <T,>(items: T[], span: (item: T) => [number, number]): T[] => {
-    let end = 0;
-    return items.sort((a, b) => span(a)[0] - span(b)[0]).filter((item) => {
-      const [start, stop] = span(item);
-      if (start < end) return false;
-      end = stop;
-      return true;
-    });
-  };
-  return disjoint(annotations.flatMap((annotation) => {
-    if (!annotation || annotation.type !== "question" || !["choice", "yes_no", "open"].includes(annotation.kind) || !range(annotation.range) || !Array.isArray(annotation.options)) return [];
-    return [{ ...annotation, options: annotation.kind === "choice" ? disjoint(annotation.options.filter((option) => range(option, ...annotation.range)), (option) => option) : [] }];
-  }), (annotation) => annotation.range);
-}
-
 export default function (pi: ExtensionAPI) {
   const texts = new Set<string>();
   const replies = new Map<number, (string | undefined)[]>();
@@ -339,13 +285,12 @@ export default function (pi: ExtensionAPI) {
   });
 
   const annotate = async (markdown: string): Promise<Data["annotations"]> => {
-    if (!loaded) {
-      loaded = loadNative();
-      if ("error" in loaded) context?.ui.notify(`${TYPE}: ${loaded.error}`, "error");
+    const { error } = load();
+    if (error !== undefined && !told) {
+      told = true;
+      context?.ui.notify(`${TYPE}: ${error}`, "error");
     }
-    if ("error" in loaded) throw new Error(loaded.error);
-    const questions = JSON.parse(await loaded.native.questions(markdown)) as Analysis[];
-    return validQuestions(questions.map((question) => ({ type: "question", ...question })), markdown);
+    return questionsIn(markdown);
   };
   const analyse = (reply: Data["reply"], markdown: string) => {
     const started = generation;
@@ -364,7 +309,7 @@ export default function (pi: ExtensionAPI) {
         tui?.requestRender();
       })
       .catch((error) => {
-        if (failed || (loaded && "error" in loaded)) return;
+        if (failed || load().error !== undefined) return;
         failed = true;
         context?.ui.notify(`${TYPE}: the analysis failed: ${error instanceof Error ? error.message : error}`, "error");
       });

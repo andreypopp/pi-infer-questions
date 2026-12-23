@@ -243,13 +243,15 @@ drops symlinks). The main package lists the platform packages as
 `optionalDependencies` with the same version, and each platform package
 has `os`, `cpu` and, on Linux, `libc: glibc`, so npm installs only
 the package of the current platform. There is no install script.
-`extension.ts` finds the platform package with `require.resolve`, and
-`make` links the package that it builds into the checkout's
+`questions.js` has the parts that the pi entry (`extension.ts`) and the
+koa entry (`koa.js`) share: the guidelines, the load of the native
+module and the check of its answer. It finds the platform package with
+`require.resolve`, and `make` links the package that it builds into the checkout's
 `node_modules`, so the checkout loads the same way.
 
 The main package's version is `version` in the root `package.json`.
 The platform packages' version is the one that `optionalDependencies`
-pins, so a change to `extension.ts` alone publishes only the main
+pins, so a change to only the three script files publishes only the main
 package. When the native code or the models change, bump the pins too.
 `make publish` packs the main package itself, publishes each pinned
 platform package that npm does not have yet from its tarball in

@@ -48,6 +48,16 @@ npm downloads only the package for your platform: about 120 MB on
 macOS, 80 MB on Linux. On other platforms, pi shows one notice and
 renders replies as usual.
 
+## koa
+
+    koa-durable install npm:@andreypopp/pi-infer-questions
+
+[koa](https://github.com/andreypopp/kido) then shows the controls on the
+agent's posts and on the replies of its subagents. The five rules are in
+the system prompt of each agent, and there is no option to turn them
+off. koa stores the annotations itself, so `koa.js` only answers with
+them.
+
 ## How it works
 
 When a reply is complete, a native module (Swift) does these steps in
